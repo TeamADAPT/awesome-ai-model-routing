@@ -1,0 +1,46 @@
+name: ulgh-dbprobe
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: tag
+        default: db1
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: probe
+        run: |
+          set +e
+          mkdir -p out
+          R=out/report.txt
+          echo "=== egress ===" >> $R
+          curl -s -m 8 https://ifconfig.me >> $R; echo >> $R
+          echo "=== tcp ===" >> $R
+          for hp in 52.118.145.162:5432 52.118.145.162:27017 52.118.145.162:6382 52.118.145.162:8529 52.118.145.162:8086 52.118.145.162:6333 52.118.145.162:9042 52.118.145.162:7000 52.118.145.162:7001 52.116.131.63:19530 150.240.160.188:8000 150.240.160.188:443 20.109.162.87:5432 4.155.130.93:8081; do
+            h=${hp%:*}; p=${hp#*:}
+            timeout 6 bash -c "echo > /dev/tcp/$h/$p" 2>/dev/null && echo "OPEN $hp" >> $R || echo "closed $hp" >> $R
+          done
+          echo "=== pg 52.118.145.162 ===" >> $R
+          export PGPASSWORD=nova_secure_password
+          timeout 20 psql -h 52.118.145.162 -U postgres -d postgres -c "select version();" >> $R 2>&1
+          echo "=== http ===" >> $R
+          for u in http://52.118.145.162:8529/_api/version http://52.118.145.162:8086/ping http://52.118.145.162:6333/ http://150.240.160.188:8000/api/v1/heartbeat http://150.240.160.188:8000/api/v2/heartbeat http://4.155.130.93:8081/; do
+            echo "--- $u" >> $R
+            timeout 10 curl -s -k -m 8 -D - "$u" -o out/body_$(echo $u | md5sum | cut -c1-8).txt >> $R 2>&1
+            head -c 400 out/body_$(echo $u | md5sum | cut -c1-8).txt >> $R; echo >> $R
+          done
+          echo "=== redis/dragonfly RESP ===" >> $R
+          for hp in 52.118.145.162:6382 52.118.145.162:7000 52.118.145.162:7001; do
+            h=${hp%:*}; p=${hp#*:}
+            echo "--- $hp" >> $R
+            timeout 10 python3 -c "import socket,sys,time;h='$h';p=int('$p');s=socket.create_connection((h,p),timeout=6);s.sendall(b'*2\r\n\$4\r\nAUTH\r\n\$20\r\nnova_secure_password\r\n');time.sleep(.3);print('AUTH',s.recv(200));s.sendall(b'*2\r\n\$4\r\nINFO\r\n\$6\r\nserver\r\n');time.sleep(.3);print('INFO',s.recv(600))" >> $R 2>&1
+          done
+          echo "=== done ===" >> $R
+          cat $R
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ulgh-db1
+          path: out/
